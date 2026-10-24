@@ -143,7 +143,7 @@ def run_tests(m, only=None):
         for p in ("2026-10-24T10:00:00+00:00", "2026-10-24 10:00:00Z", "", None, 5):
             try:
                 m.advisory_published(envelope(p))
-            except (ValueError, TypeError):
+            except ValueError:
                 bad += 1
         big = b"x" * (m.ADVISORY_MAX_ENVELOPE + 1)
         try:
@@ -152,6 +152,14 @@ def run_tests(m, only=None):
             bad += 1
         return bad == 6, bad
     t("decode: only a strict UTC timestamp; oversized envelope refused", strict_time)
+
+    def null_published():
+        cfg, r = make_run(m)
+        cfg["advisory_list_urls"] = [U]
+        r.state.data["advisory_list"] = {U: {"failures": 1}}
+        m.check_advisory_list(cfg, r, NOW, fetcher=lambda u, **k: (200, {}, envelope(None)))
+        return "advisory-list/0/unreadable" in r.findings and "advisory-list/watcher-error" not in r.findings, r.findings
+    t("a null 'published' follows the two-failure unreadable policy (no watcher error)", null_published)
 
     def bad_config():
         cfg, r = make_run(m)
@@ -171,6 +179,8 @@ BREAKS = [
     ("a non-200 answer with a valid-looking body counts as unreadable", "            if status != 200:", "            if False:"),
     ("decode: only a strict UTC timestamp; oversized envelope refused", '_ADVISORY_TIME_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z")',
      '_ADVISORY_TIME_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2}):([0-9]{2})Z?")'),
+    ("a null 'published' follows the two-failure unreadable policy (no watcher error)",
+     "    m = _ADVISORY_TIME_RE.fullmatch(published) if isinstance(published, str) else None", "    m = _ADVISORY_TIME_RE.fullmatch(published)"),
     ("config: a non-https URL is a config finding", 'u.startswith("https://") for u in urls', 'u.startswith("http") for u in urls'),
 ]
 

@@ -1630,7 +1630,10 @@ def advisory_published(raw):
     if len(payload) > ADVISORY_MAX_PAYLOAD or base64.b64encode(payload).decode() != env["payload"]:
         raise ValueError("payload too large or not canonical base64")
     doc = json.loads(payload.decode("utf-8"))
-    m = _ADVISORY_TIME_RE.fullmatch(doc.get("published", "") if isinstance(doc, dict) else "")
+    published = doc.get("published") if isinstance(doc, dict) else None
+    # A non-string timestamp is an ordinary decode failure (impl round-1 note),
+    # never a crash of the whole check.
+    m = _ADVISORY_TIME_RE.fullmatch(published) if isinstance(published, str) else None
     if not m:
         raise ValueError("payload has no strict 'published' timestamp")
     t = datetime.datetime(*(int(x) for x in m.groups()), tzinfo=datetime.timezone.utc)
