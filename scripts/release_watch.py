@@ -72,6 +72,7 @@ refuses to run with an empty memory. Stdlib only.
 """
 
 import argparse
+import base64
 import datetime
 import fcntl
 import hashlib
@@ -142,6 +143,13 @@ DEFAULT_CONFIG = {
     "confirmations": False,
     "log_file": None,
     "check_minute": 23,
+    # Briglia CLI security plan §9.5.11 (owner direction H4): the published
+    # local-tools advisory list. Empty until the dedicated repository and the
+    # briglia.dev rewrite exist; then e.g.
+    # ["https://briglia.dev/advisories/v1/local-tools.sig.json",
+    #  "https://raw.githubusercontent.com/permaevidence/briglia-advisories/main/v1/local-tools.sig.json"].
+    "advisory_list_urls": [],
+    "advisory_list_max_age_hours": 36,
     "channels": {
         "briglia-cli": {
             "kind": "cli",
@@ -1600,6 +1608,78 @@ def _guard(run, channel, check, fn, crashed):
     return None
 
 
+# ------------------------------------------- published advisory list (§9.5.11)
+
+ADVISORY_FORMAT = "briglia-advisory-envelope-v1"
+ADVISORY_MAX_ENVELOPE = 368640
+ADVISORY_MAX_PAYLOAD = 262144
+ADVISORY_FUTURE_SLACK = 600
+_ADVISORY_TIME_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z")
+
+
+def advisory_published(raw):
+    """`published` (epoch seconds) of a signed advisory list. UNSIGNED
+    liveness only: the clients verify the signature; this cannot detect a
+    forged fresh timestamp. Any malformed input raises ValueError."""
+    if len(raw) > ADVISORY_MAX_ENVELOPE:
+        raise ValueError("envelope too large")
+    env = json.loads(raw.decode("utf-8"))
+    if not isinstance(env, dict) or env.get("format") != ADVISORY_FORMAT or not isinstance(env.get("payload"), str):
+        raise ValueError("not an advisory envelope")
+    payload = base64.b64decode(env["payload"], validate=True)
+    if len(payload) > ADVISORY_MAX_PAYLOAD or base64.b64encode(payload).decode() != env["payload"]:
+        raise ValueError("payload too large or not canonical base64")
+    doc = json.loads(payload.decode("utf-8"))
+    m = _ADVISORY_TIME_RE.fullmatch(doc.get("published", "") if isinstance(doc, dict) else "")
+    if not m:
+        raise ValueError("payload has no strict 'published' timestamp")
+    t = datetime.datetime(*(int(x) for x in m.groups()), tzinfo=datetime.timezone.utc)
+    return t.timestamp()
+
+
+def check_advisory_list(cfg, run, now, fetcher=None):
+    """Alert when a configured advisory-list URL serves a list published more
+    than `advisory_list_max_age_hours` ago, one dated in the future, or —
+    on the SECOND consecutive run — nothing readable. Failure streaks are per
+    URL and reset by a valid observation."""
+    fetcher = fetcher or fetch
+    urls = cfg.get("advisory_list_urls") or []
+    if not isinstance(urls, list) or not all(isinstance(u, str) and u.startswith("https://") for u in urls):
+        run.alert("advisory-list/config-invalid", "advisory_list_urls must be a list of https URLs")
+        return
+    run.judged("advisory-list/config-invalid")
+    max_age = float(cfg.get("advisory_list_max_age_hours") or 36) * 3600
+    streaks = run.state.data.setdefault("advisory_list", {})
+    for url in list(streaks):
+        if url not in urls or not isinstance(streaks[url], dict):
+            streaks.pop(url, None)
+    for i, url in enumerate(urls):
+        key = "advisory-list/%d" % i
+        rec = streaks.setdefault(url, {"failures": 0})
+        try:
+            status, _h, body = fetcher(url, max_bytes=ADVISORY_MAX_ENVELOPE, timeout=30)
+            if status != 200:
+                raise WatchError("HTTP %d" % status)
+            published = advisory_published(body)
+        except (WatchError, ValueError, OSError, UnicodeDecodeError, urllib.error.URLError) as exc:
+            rec["failures"] = int(rec.get("failures", 0)) + 1
+            if rec["failures"] >= 2:
+                run.alert(key + "/unreadable", "advisory list %s unreadable on %d consecutive runs: %s" % (url, rec["failures"], exc))
+            continue
+        rec["failures"] = 0
+        run.judged(key + "/unreadable")
+        age = now - published
+        if age > max_age:
+            run.alert(key + "/stale", "advisory list %s was published %.1f h ago (limit %.0f h): clients will soon "
+                      "show 'unknown' for every tool" % (url, age / 3600, max_age / 3600))
+        else:
+            run.judged(key + "/stale")
+        if published - now > ADVISORY_FUTURE_SLACK:
+            run.alert(key + "/future", "advisory list %s claims a publication time in the future (%s)" % (url, iso(published)))
+        else:
+            run.judged(key + "/future")
+
+
 def coverage_limit(cfg, check):
     limits = cfg.get("coverage_limits_hours") or {}
     hours = limits.get(check, limits.get("hourly", cfg.get("coverage_max_age_hours", 4)))
@@ -1845,6 +1925,13 @@ def cmd_check(cfg):
                 if _guard(run, ch, "deletion", lambda ch=ch: audit.deletion_recheck(
                         API, cfg, ch, cfg["channels"][ch], run, st, now), crashed):
                     run.performed(ch, "deletion")
+        # 9. the published local-tools advisory list (Briglia CLI §9.5.11)
+        if cfg.get("advisory_list_urls"):
+            try:
+                check_advisory_list(cfg, run, now)
+                run.judged("advisory-list/watcher-error")
+            except Exception as exc:  # noqa: BLE001 — never lose a run over this check
+                run.alert("advisory-list/watcher-error", "advisory-list check raised %s: %s" % (type(exc).__name__, exc))
         for ch in channels:
             if ch not in crashed:
                 run.judged(ch + "/watcher-error")
