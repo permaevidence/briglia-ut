@@ -1611,8 +1611,9 @@ def _guard(run, channel, check, fn, crashed):
 # ------------------------------------------- published advisory list (§9.5.11)
 
 ADVISORY_FORMAT = "briglia-advisory-envelope-v1"
-ADVISORY_MAX_ENVELOPE = 368640
-ADVISORY_MAX_PAYLOAD = 262144
+# Same caps as Briglia CLI (owner decision L1, 2026-10-24: 2 MiB payload).
+ADVISORY_MAX_ENVELOPE = 2949120
+ADVISORY_MAX_PAYLOAD = 2097152
 ADVISORY_FUTURE_SLACK = 600
 _ADVISORY_TIME_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z")
 

@@ -153,6 +153,26 @@ def run_tests(m, only=None):
         return bad == 6, bad
     t("decode: only a strict UTC timestamp; oversized envelope refused", strict_time)
 
+    def l1_caps():
+        # Owner decision L1 (2026-10-24): the CLI's 2 MiB list; a full-size
+        # envelope decodes, one byte more is refused.
+        def env_of(size):
+            payload = json.dumps({"published": "2026-10-24T10:00:00Z", "pad": ""}).encode()
+            payload = payload[:-2] + b" " * (size - len(payload)) + payload[-2:]
+            return json.dumps({"format": m.ADVISORY_FORMAT, "payload": base64.b64encode(payload).decode()}).encode()
+        full = env_of(m.ADVISORY_MAX_PAYLOAD)
+        ok = (m.ADVISORY_MAX_PAYLOAD, m.ADVISORY_MAX_ENVELOPE) == (2097152, 2949120) and len(full) <= m.ADVISORY_MAX_ENVELOPE
+        try:
+            ok = ok and m.advisory_published(full) is not None
+        except ValueError:
+            return False, "full-size refused"
+        try:
+            m.advisory_published(env_of(m.ADVISORY_MAX_PAYLOAD + 1))
+            return False, "over-size accepted"
+        except ValueError:
+            return ok, None
+    t("decode: a full 2 MiB list (L1) decodes; one byte more is refused", l1_caps)
+
     def null_published():
         cfg, r = make_run(m)
         cfg["advisory_list_urls"] = [U]
@@ -171,6 +191,7 @@ def run_tests(m, only=None):
 
 
 BREAKS = [
+    ("decode: a full 2 MiB list (L1) decodes; one byte more is refused", "ADVISORY_MAX_PAYLOAD = 2097152", "ADVISORY_MAX_PAYLOAD = 262144"),
     ("config: off by default (no URL until the target exists)", '"advisory_list_urls": [],', '"advisory_list_urls": ["https://briglia.dev/x"],'),
     ("a list published 37 h ago → stale alert", "        if age > max_age:", "        if False:"),
     ("a publication time 1 h in the future → alert", "        if published - now > ADVISORY_FUTURE_SLACK:", "        if False:"),
