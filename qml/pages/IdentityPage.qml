@@ -2,14 +2,21 @@ import QtQuick 2.12
 import QtQuick.Layouts 1.12
 import Lomiri.Components 1.3
 import "../ScannedKeyLogic.js" as ScanLogic
+import "../EmailProviderLogic.js" as EmailLogic
 
 /*
  * Screen 5 — "You": name + email/calendar provider (UT_APP_PLAN.md §2.4 #5
  * and the matching Settings slice). Name is required to continue the
- * wizard; email is optional (None / AgentMail / Google Workspace with the
- * user's own OAuth client). AgentMail keys probe live and show the inbox
- * address; provider "none" in Settings can optionally delete the stored
- * email credentials (the setup-api remove_credentials path).
+ * wizard; email is optional (None / AgentMail). AgentMail keys probe live
+ * and show the inbox address.
+ *
+ * Google email via gws was removed from Briglia (owner decision
+ * 2026-10-24): the app never offers or sends it, and an older CLI that
+ * still reports "gws" (or any value this app does not know) gets guidance
+ * instead of the raw id. The app never sends remove_credentials: on older
+ * CLIs it deletes ~/.config/gws whatever the current provider is, and
+ * Briglia must never touch gws (D1). EmailProviderLogic.js builds every
+ * email_calendar request (scripts/email_provider_selftest.py).
  */
 Page {
     id: page
@@ -23,8 +30,10 @@ Page {
     readonly property var identity: app.api && app.api.identity ? app.api.identity : null
     readonly property var email: app.api && app.api.email_calendar ? app.api.email_calendar : null
     readonly property string storedName: identity && identity.user_name ? identity.user_name : ""
+    readonly property var currentProvider: email ? email.provider : "none"
+    readonly property string currentKind: EmailLogic.currentKind(currentProvider)
 
-    property var providerIds: ["none", "agentmail", "gws"]
+    property var providerIds: EmailLogic.providerIds()
     readonly property string providerId: providerIds[providerSelector.selectedIndex]
 
     property bool working: false
@@ -57,9 +66,7 @@ Page {
     readonly property bool namePending:
         nameField.text.trim() !== "" && nameField.text.trim() !== storedName
     readonly property bool emailPending:
-        (providerId === "agentmail" && agentmailKeyField.text.trim() !== "")
-        || (providerId === "gws" && (gwsIdField.text.trim() !== ""
-                                     || gwsSecretField.text.trim() !== ""))
+        providerId === "agentmail" && agentmailKeyField.text.trim() !== ""
 
     // done(ok) is optional on both savers — the Continue auto-commit uses it.
     function saveName(done) {
@@ -156,25 +163,23 @@ Page {
                 textSize: Label.Small
                 color: theme.palette.normal.backgroundSecondaryText
                 text: {
-                    var current = page.email ? page.email.provider : "none";
-                    var line = i18n.tr("Optional: give Briglia an inbox and calendar. AgentMail is a dedicated agent inbox (recommended); Google Workspace needs your own Google OAuth client.");
-                    if (current === "agentmail" && page.email.agentmail_inbox)
-                        line += "\n" + i18n.tr("Current: AgentMail (%1)").arg(page.email.agentmail_inbox);
-                    else if (current !== "none")
-                        line += "\n" + i18n.tr("Current: %1").arg(current);
+                    var line = i18n.tr("Optional: give Briglia an inbox and calendar. AgentMail is a dedicated agent inbox (recommended).");
+                    if (page.currentKind === "agentmail")
+                        line += "\n" + (page.email && page.email.agentmail_inbox
+                                        ? i18n.tr("Current: AgentMail (%1)").arg(page.email.agentmail_inbox)
+                                        : i18n.tr("Current: AgentMail"));
+                    else if (page.currentKind === "removed_gws")
+                        line += "\n" + i18n.tr("Google email via gws has been removed from Briglia. To keep email and calendar, choose AgentMail here (or set it up in `briglia menu`).");
+                    else if (page.currentKind === "unsupported")
+                        line += "\n" + i18n.tr("Briglia reports an email provider this app does not support. To keep email and calendar, choose AgentMail here (or set it up in `briglia menu`).");
                     return line;
                 }
             }
             OptionSelector {
                 id: providerSelector
                 Layout.fillWidth: true
-                model: [i18n.tr("None"), i18n.tr("AgentMail (recommended)"),
-                        i18n.tr("Google Workspace")]
-                selectedIndex: {
-                    var current = page.email ? page.email.provider : "none";
-                    var i = page.providerIds.indexOf(current);
-                    return i >= 0 ? i : 0;
-                }
+                model: [i18n.tr("None"), i18n.tr("AgentMail (recommended)")]
+                selectedIndex: EmailLogic.selectedIndexFor(page.currentProvider)
                 onSelectedIndexChanged: { page.emailResult = ""; page.emailError = false; }
             }
 
@@ -200,45 +205,6 @@ Page {
                         if (res && res.kind === "text") agentmailKeyField.text = res.text;
                     })
                 }
-            }
-
-            TextField {
-                id: gwsIdField
-                Layout.fillWidth: true
-                visible: page.providerId === "gws"
-                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                placeholderText: page.email && page.email.gws_client_secret_present === true
-                                 ? i18n.tr("Google OAuth client ID — blank keeps the saved one")
-                                 : i18n.tr("Google OAuth client ID")
-            }
-            TextField {
-                id: gwsSecretField
-                Layout.fillWidth: true
-                visible: page.providerId === "gws"
-                echoMode: TextInput.Password
-                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhSensitiveData
-                placeholderText: i18n.tr("Google OAuth client secret")
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: page.providerId === "gws"
-                wrapMode: Text.WordWrap
-                textSize: Label.Small
-                color: theme.palette.normal.backgroundSecondaryText
-                text: i18n.tr("After saving, run `gws auth login` once in the Terminal to authorize — Google's login needs a browser round-trip the app cannot do for you yet.")
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                visible: !page.wizardMode && page.providerId === "none"
-                         && page.email && page.email.provider !== "none"
-                Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    textSize: Label.Small
-                    text: i18n.tr("Also delete stored email credentials (AgentMail key, Google client + tokens)")
-                }
-                CheckBox { id: removeCredentialsBox }
             }
 
             Label {
@@ -296,18 +262,7 @@ Page {
     }
 
     function saveEmail(done) {
-        var section = {provider: providerId};
-        if (providerId === "agentmail") {
-            if (agentmailKeyField.text.trim() !== "")
-                section.api_key = agentmailKeyField.text.trim();
-            section.install_cli = true;
-        } else if (providerId === "gws") {
-            if (gwsIdField.text.trim() !== "") section.gws_client_id = gwsIdField.text.trim();
-            if (gwsSecretField.text.trim() !== "") section.gws_client_secret = gwsSecretField.text.trim();
-            section.install_cli = true;
-        } else if (!wizardMode && removeCredentialsBox.checked) {
-            section.remove_credentials = true;
-        }
+        var section = EmailLogic.buildSection(providerId, agentmailKeyField.text);
         working = true; emailError = false;
         emailResult = providerId === "agentmail"
                       ? i18n.tr("Checking the key and setting up…") : "";
@@ -323,9 +278,9 @@ Page {
             if (result.warnings && result.warnings.length > 0)
                 note += "\n" + result.warnings.join("\n");
             page.emailResult = note;
-            agentmailKeyField.text = ""; gwsSecretField.text = ""; gwsIdField.text = "";
-            // Consume on agentmail save AND on switching away/removing
-            // credentials — either way the scanned key must not resurface.
+            agentmailKeyField.text = "";
+            // Consume on agentmail save AND on switching away — either way
+            // the scanned key must not resurface.
             page.app.consumeScannedKeys(["agentmail"]);
             restartHint.lastResult = result;
             page.app.refresh();

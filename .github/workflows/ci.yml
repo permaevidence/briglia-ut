@@ -57,6 +57,10 @@ jobs:
         run: python3 scripts/keys_rename_selftest.py
       - name: QR decoder + generator cross-check (vendored scripts/fixtures/qrlib.mjs)
         run: python3 scripts/qr_selftest.py
+      - name: Email provider (gws removed, no remove_credentials)
+        run: python3 scripts/email_provider_selftest.py
+      - name: Email provider deliberate breaks (each must turn the suite red)
+        run: python3 scripts/email_provider_selftest.py --self-break
 
   # Deliberate breaks of the release tooling (Codex 2026-10-05 answer 4):
   # every break must turn its suite red. Once, on Linux — the ordinary

@@ -232,9 +232,9 @@ material, re-derived IDs, notes beside the encrypted backups);
   2404.1). Verify on a device with `ls /usr/share/click/frameworks/`.
 - aarch64 or x86_64 (the bridge maps `platform.machine()` to the
   briglia-cli release's `linux-arm64` / `linux-x64` builds).
-- Google Workspace still needs one `gws auth login` in the Terminal
-  (browser OAuth round-trip) after saving credentials in the app; the None
-  and AgentMail email paths are fully terminal-free.
+- Email and calendar use AgentMail (or none), fully terminal-free. Google
+  email via gws was removed from Briglia on 2026-10-24; the app no longer
+  offers it.
 
 ## License
 

@@ -1,6 +1,7 @@
 import QtQuick 2.12
 import QtQuick.Layouts 1.12
 import Lomiri.Components 1.3
+import "../EmailProviderLogic.js" as EmailLogic
 
 /*
  * Settings — the full read/edit surface. Every value setup ever wrote is
@@ -53,9 +54,16 @@ Item {
         list.push(entry(i18n.tr("API keys"),
             keysSet.length ? keysSet.join(" · ") : i18n.tr("none set"),
             "KeysPage.qml"));
+        // Never the raw provider id: an older CLI may still report the
+        // retired "gws" (EmailProviderLogic.js, owner decision 2026-10-24).
+        var kind = EmailLogic.currentKind(api && api.email_calendar ? api.email_calendar.provider : "none");
+        var emailLabel = kind === "agentmail" ? "agentmail"
+                       : kind === "removed_gws" ? i18n.tr("gws (removed)")
+                       : kind === "unsupported" ? i18n.tr("unsupported")
+                       : "none";
         list.push(entry(i18n.tr("Name & email"),
             (api && api.identity && api.identity.user_name ? api.identity.user_name : i18n.tr("no name"))
-            + " · " + (api && api.email_calendar ? api.email_calendar.provider : "none"),
+            + " · " + emailLabel,
             "IdentityPage.qml"));
         list.push(entry(i18n.tr("Telegram"),
             api && api.telegram && api.telegram.configured

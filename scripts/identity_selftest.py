@@ -298,6 +298,18 @@ def main():
     identity = read("qml/pages/IdentityPage.qml")
     check("IdentityPage: persona sentence names Bree as the customizable default",
           'stays \\"Bree\\" (you can change it)' in identity)
+    # gws removed from Briglia (owner decision 2026-10-24; plan
+    # UT_DROP_GWS_PLAN.md): the app offers exactly none/agentmail and no
+    # page ever sends remove_credentials (on older CLIs it deletes the
+    # user's ~/.config/gws). scripts/email_provider_selftest.py has the rest.
+    email_logic = read("qml/EmailProviderLogic.js")
+    check("email providers offered by the app are exactly none/agentmail",
+          re.search(r'^var PROVIDER_IDS = \["none", "agentmail"\];$', email_logic, re.M) is not None
+          and "property var providerIds: EmailLogic.providerIds()" in identity)
+    senders = [rel for rel in shipped_files() if rel.endswith((".qml", ".js", ".py"))
+               and re.search(r"remove_credentials\s*[:=]|\.remove_credentials|\[\s*[\"']remove_credentials",
+                             re.sub(r"(?m)^\s*(//|\*|#).*$", "", read(rel)))]
+    check("no shipped page or bridge sends remove_credentials", not senders, senders)
     check("chat gate: Briglia CLI 0.2.0 baseline",
           'versionAtLeast(detectInfo.version, "0.2.0")' in main_qml
           and "Briglia CLI 0.2.0 or newer" in dash)
