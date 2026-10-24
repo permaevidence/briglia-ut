@@ -306,9 +306,10 @@ def main():
     check("email providers offered by the app are exactly none/agentmail",
           re.search(r'^var PROVIDER_IDS = \["none", "agentmail"\];$', email_logic, re.M) is not None
           and "property var providerIds: EmailLogic.providerIds()" in identity)
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from email_provider_selftest import strip_comments  # noqa: E402
     senders = [rel for rel in shipped_files() if rel.endswith((".qml", ".js", ".py"))
-               and re.search(r"remove_credentials\s*[:=]|\.remove_credentials|\[\s*[\"']remove_credentials",
-                             re.sub(r"(?m)^\s*(//|\*|#).*$", "", read(rel)))]
+               and "remove_credentials" in strip_comments(read(rel), python=rel.endswith(".py"))]
     check("no shipped page or bridge sends remove_credentials", not senders, senders)
     check("chat gate: Briglia CLI 0.2.0 baseline",
           'versionAtLeast(detectInfo.version, "0.2.0")' in main_qml

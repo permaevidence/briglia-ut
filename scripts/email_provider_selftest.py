@@ -165,9 +165,52 @@ def run_logic_tests(tmp):
 
 
 # -------------------------------------------------------- 2. static pins
-def strip_comments(src):
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-    return re.sub(r"(?m)^\s*//.*$", "", src)
+def strip_comments(src, python=False):
+    """Remove comments but keep every executable character and the line
+    structure (Codex impl round 1: `/* x */ code` must keep `code`).
+    JS/QML: //… and /*…*/ outside '…', "…" and `…` strings (a block
+    comment's newlines are kept). Python: # comments via tokenize."""
+    if python:
+        import tokenize
+        lines = src.splitlines(True)
+        out = [list(l) for l in lines]
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+                if tok.type == tokenize.COMMENT:
+                    (r, c0), (_, c1) = tok.start, tok.end
+                    for i in range(c0, c1):
+                        out[r - 1][i] = ""
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            return src
+        return "".join("".join(l) for l in out)
+    out, i, n, quote = [], 0, len(src), None
+    while i < n:
+        ch = src[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(src[i + 1])
+                i += 2
+                continue
+            if ch == quote or (ch == "\n" and quote != "`"):
+                quote = None
+            i += 1
+        elif ch in "\"'`":
+            quote = ch
+            out.append(ch)
+            i += 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("\n" * src.count("\n", i, j))
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def run_static_pins():
@@ -201,11 +244,13 @@ def run_static_pins():
     check("IdentityPage: saveEmail starts by building its section via buildSection",
           save.lstrip().startswith(
               "var section = EmailLogic.buildSection(providerId, agentmailKeyField.text);"))
-    check("IdentityPage: saveEmail never assigns to the section afterwards",
+    check("IdentityPage: saveEmail never changes the section afterwards",
           re.search(r"section\s*\.\s*\w+\s*=|section\s*\[", save) is None
+          and len(re.findall(r"\bsection\s*=(?!=)", save)) == 1
           and save.count("var section") == 1, save[:200])
-    check("IdentityPage: both apply paths send the built section",
-          save.count("apiApply({email_calendar: section}, finish)") == 2)
+    check("IdentityPage: exactly two applies, both sending the built section",
+          save.count("apiApply(") == 2 and ident.count("apiApply(") == 3
+          and save.count("apiApply({email_calendar: section}, finish)") == 2)
     check("IdentityPage: AgentMail probe and scanned-key consumption kept",
           'app.apiProbe({kind: "agentmail", api_key: agentmailKeyField.text.trim()}' in save
           and 'page.app.consumeScannedKeys(["agentmail"]);' in save)
@@ -254,7 +299,23 @@ GWS_ALLOW = {
         ': kind === "removed_gws" ? i18n.tr("gws (removed)")',
     },
 }
-COMMENT_RE = re.compile(r"^\s*(//|/\*|\*|#)")
+# Exact code lines (stripped) allowed to mention email_calendar: every
+# request the app can send is built on one of these.
+EMAIL_SECTION_ALLOW = {
+    "qml/pages/SettingsPage.qml": {
+        'var kind = EmailLogic.currentKind(api && api.email_calendar ? api.email_calendar.provider : "none");',
+    },
+    "qml/pages/IdentityPage.qml": {
+        "readonly property var email: app.api && app.api.email_calendar ? app.api.email_calendar : null",
+        "page.app.apiApply({email_calendar: section}, finish);",
+        "app.apiApply({email_calendar: section}, finish);",
+    },
+    "qml/pages/QuickSetupPage.qml": {
+        'email_calendar: "agentmail"})',
+        'req.email_calendar = {provider: "agentmail", api_key: val("agentmail"), install_cli: true};',
+        'else if (requested[i] === "email_calendar") page.app.consumeScannedKeys(["agentmail"]);',
+    },
+}
 TEXT_EXT = (".qml", ".js", ".py", ".json", ".desktop", ".apparmor", ".svg", ".txt",
             ".md", ".sh", ".conf", ".service", ".xml", "")
 
@@ -273,7 +334,7 @@ def shipped_files():
 
 
 def run_sweep():
-    offenders, scanned = [], 0
+    offenders, email_offenders, remove_offenders, scanned = [], [], [], 0
     for rel in shipped_files():
         if os.path.splitext(rel)[1].lower() not in TEXT_EXT:
             continue
@@ -282,18 +343,45 @@ def run_sweep():
         except (UnicodeDecodeError, OSError):
             continue
         scanned += 1
+        ext = os.path.splitext(rel)[1].lower()
+        if ext in (".qml", ".js"):
+            text = strip_comments(text)
+        elif ext == ".py":
+            text = strip_comments(text, python=True)
         allowed = GWS_ALLOW.get(rel, set())
+        email_allowed = EMAIL_SECTION_ALLOW.get(rel, set())
         for ln, line in enumerate(text.splitlines(), 1):
-            if COMMENT_RE.match(line):
-                continue
             if re.search(r"gws|google\s*workspace", line, re.I) and line.strip() not in allowed:
                 offenders.append("%s:%d %s" % (rel, ln, line.strip()[:120]))
+            if "email_calendar" in line and line.strip() not in email_allowed:
+                email_offenders.append("%s:%d %s" % (rel, ln, line.strip()[:120]))
+            if "remove_credentials" in line:
+                remove_offenders.append("%s:%d %s" % (rel, ln, line.strip()[:120]))
     check("sweep: scanned the shipped text files", scanned >= 20, scanned)
     check("sweep: shipped code mentions gws only on the allowlisted lines",
           not offenders, offenders)
+    check("sweep: email_calendar appears in code only on the allowlisted lines",
+          not email_offenders, email_offenders)
+    check("sweep: no shipped code mentions remove_credentials", not remove_offenders,
+          remove_offenders)
     logic = read("qml/EmailProviderLogic.js")
     check("sweep: the logic file offers exactly none and agentmail",
           re.search(r'^var PROVIDER_IDS = \["none", "agentmail"\];$', logic, re.M) is not None)
+
+
+def run_stripper_checks():
+    cases = [
+        ('/* legacy */ if (x) y = "gws";', ' if (x) y = "gws";'),
+        ('a = "http://x" // c', 'a = "http://x" '),
+        ("b = '/* not */' /* yes */ + 1", "b = '/* not */'  + 1"),
+        ("/* a\nb */c", "\nc"),
+        ('s = "q\\"//" + t // c', 's = "q\\"//" + t '),
+    ]
+    for src, want in cases:
+        got = strip_comments(src)
+        check("stripper keeps code: %r" % src, got == want, repr(got))
+    got = strip_comments('x = "#no"  # yes\n', python=True)
+    check("stripper (python) keeps code", got.rstrip() == 'x = "#no"', repr(got))
 
 
 # ------------------------------------------------------- 4. built click
@@ -349,6 +437,22 @@ BREAKS = [
      '                    else if (page.currentProvider !== "none")\n'
      '                        line += "\\n" + i18n.tr("Current: %1").arg(page.currentProvider);\n'
      '                    else if (page.currentKind === "unsupported")'),
+    ("Codex r1: section reassigned with a quoted deletion key", "qml/pages/IdentityPage.qml",
+     "        var section = EmailLogic.buildSection(providerId, agentmailKeyField.text);\n",
+     "        var section = EmailLogic.buildSection(providerId, agentmailKeyField.text);\n"
+     '        section = {provider: "none", "remove_credentials": true};\n'),
+    ("Codex r1: extra apply bypassing the builder", "qml/pages/IdentityPage.qml",
+     "        } else {\n            app.apiApply({email_calendar: section}, finish);",
+     "        } else {\n"
+     '            app.apiApply({email_calendar: {provider: "none", "remove_credentials": true}}, finish);\n'
+     "            app.apiApply({email_calendar: section}, finish);"),
+    ("Codex r1: code after a block comment in QuickSetup", "qml/pages/QuickSetupPage.qml",
+     "        return req;",
+     '        /* legacy */ if (req.email_calendar) req.email_calendar.provider = "gws";\n        return req;'),
+    ("extra apply with a builder-made section", "qml/pages/IdentityPage.qml",
+     "        } else {\n            app.apiApply({email_calendar: section}, finish);",
+     "        } else {\n            app.apiApply({email_calendar: section}, function() {});\n"
+     "            app.apiApply({email_calendar: section}, finish);"),
     ("Google Workspace text in a bridge file", "py/briglia_bridge.py",
      '\nimport ', '\nPROVIDERS = ["Google Workspace"]\nimport '),
     ("logic file missing from the click", "scripts/build_click.py",
@@ -398,6 +502,7 @@ def main():
     try:
         run_logic_tests(tmp)
         run_static_pins()
+        run_stripper_checks()
         run_sweep()
         run_click_check(tmp)
     finally:
