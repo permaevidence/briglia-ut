@@ -1,5 +1,12 @@
 # Briglia for Ubuntu Touch
 
+> **Discontinued (4 December 2026).** This app is no longer maintained and
+> will receive no further updates or fixes. Existing installs keep working;
+> Briglia CLI on the phone still updates as usual with `/upgrade`. For new
+> setups, use [Briglia CLI](https://github.com/permaevidence/briglia-cli) on a
+> Mac or Linux computer. The code and the signed releases stay here,
+> read-only, under the same source-available license.
+
 Chat client, installer & control panel for [Briglia CLI](https://github.com/permaevidence/briglia-cli)
 on Ubuntu Touch 24.04 — install, set up, talk to and manage an always-on
 Briglia without ever opening the Terminal.
